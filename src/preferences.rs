@@ -40,12 +40,14 @@ pub struct DocumentLayout {
     pub line_spacing: f32,
     #[serde(rename = "paragraph_spacing")]
     pub paragraph: f32,
+    pub bottom_space: f32,
+    pub scroll_speed: f32,
 }
 
 impl Default for DocumentLayout {
     fn default() -> Self {
         Self { width: 800.0, fill: false, centered: true, horizontal: 48.0, vertical: 32.0,
-            line_spacing: 1.0, paragraph: 0.0 }
+            line_spacing: 1.0, paragraph: 0.0, bottom_space: 0.0, scroll_speed: 1.0 }
     }
 }
 
@@ -56,6 +58,8 @@ impl DocumentLayout {
         self.vertical = self.vertical.clamp(0.0, 240.0);
         self.line_spacing = self.line_spacing.clamp(1.0, 3.0);
         self.paragraph = self.paragraph.clamp(0.0, 100.0);
+        self.bottom_space = if self.bottom_space.is_finite() { self.bottom_space.clamp(0.0, 2400.0) } else { 0.0 };
+        self.scroll_speed = if self.scroll_speed.is_finite() { self.scroll_speed.clamp(0.25, 4.0) } else { 1.0 };
         self
     }
 
@@ -73,6 +77,8 @@ pub struct Settings {
     pub family: String,
     pub size: Option<f32>,
     pub hide_tools: bool,
+    pub hide_scrollbar: bool,
+    pub hide_structure: bool,
     pub native_decoration: bool,
     pub layout: DocumentLayout,
     pub headings: [HeadingStyle; 3],
@@ -80,7 +86,8 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { family: String::new(), size: None, hide_tools: false, native_decoration: true, layout: DocumentLayout::default(),
+        Self { family: String::new(), size: None, hide_tools: false, hide_scrollbar: false, hide_structure: false,
+            native_decoration: true, layout: DocumentLayout::default(),
             headings: default_headings() }
     }
 }

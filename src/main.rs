@@ -60,7 +60,7 @@ enum Action {
     New, Open, Save, SaveAs, Close,
     Undo, Redo, Cut, Copy, Paste, SelectAll, Find, FindNext,
     Style(u8), Block(Block), Link, AddTable, AddImage, ResizeImage,
-    Font, Layout, ToggleTools, ToggleDecoration, Zoom(f32), About, Recent(usize), ClearRecent, DeleteImage,
+    Font, Layout, ToggleTools, ToggleScrollbar, ToggleStructure, ToggleDecoration, Zoom(f32), About, Recent(usize), ClearRecent, DeleteImage,
 }
 
 enum Dialog {
@@ -119,6 +119,8 @@ struct Editor {
     catalog: Option<TypefaceCatalog>,
     layout: DocumentLayout,
     hide_tools: bool,
+    hide_scrollbar: bool,
+    hide_structure: bool,
     open_menu: Option<Menu>,
     context_at: Option<egui::Pos2>,
     headings_open: bool,
@@ -152,6 +154,8 @@ impl Editor {
         self.font.headings = settings.headings;
         clean_headings(&mut self.font.headings);
         self.hide_tools = settings.hide_tools;
+        self.hide_scrollbar = settings.hide_scrollbar;
+        self.hide_structure = settings.hide_structure;
         self.borderless = !settings.native_decoration;
         self.layout = settings.layout.clean();
     }
@@ -160,6 +164,7 @@ impl Editor {
         if let Some(root) = platform::preferences() {
             let _ = preferences::save_settings(&root, &Settings { family: self.font_family.clone(),
                 size: Some(self.font.size), hide_tools: self.hide_tools, native_decoration: !self.borderless,
+                hide_scrollbar: self.hide_scrollbar, hide_structure: self.hide_structure,
                 layout: self.layout, headings: self.font.headings });
         }
     }
@@ -511,6 +516,14 @@ impl Editor {
                 self.save_preferences();
                 ctx.request_repaint();
             }
+            Action::ToggleScrollbar => {
+                self.hide_scrollbar = !self.hide_scrollbar;
+                self.save_preferences();
+            }
+            Action::ToggleStructure => {
+                self.hide_structure = !self.hide_structure;
+                self.save_preferences();
+            }
             Action::Zoom(delta) => {
                 ctx.set_zoom_factor(if delta == 0.0 { 1.0 } else { (ctx.zoom_factor() + delta).clamp(0.65, 2.0) });
             }
@@ -706,7 +719,7 @@ impl Editor {
             let width = width.min((ctx.content_rect().right() - at.x - 6.0).max(28.0));
             let height = match menu {
                 Menu::File => 6.0 * 22.0 + 14.0, Menu::Edit => 8.0 * 22.0 + 14.0,
-                Menu::Format => 14.0 * 22.0 + 21.0, Menu::View => 6.0 * 22.0 + 7.0,
+                Menu::Format => 14.0 * 22.0 + 21.0, Menu::View => 8.0 * 22.0 + 7.0,
                 Menu::Help => 22.0,
             };
             let popup = chrome::popup(ctx, "main-menu", at, width, height, |ui| {
@@ -758,6 +771,14 @@ impl Editor {
                         menu_item(ui, "Document Layout…", "", Action::Layout, &mut action);
                         let label = if self.hide_tools { "Show Formatting Toolbar" } else { "Hide Formatting Toolbar" };
                         menu_item(ui, label, "", Action::ToggleTools, &mut action);
+                        for (label, shown, command) in [
+                            ("Show Scrollbar", !self.hide_scrollbar, Action::ToggleScrollbar),
+                            ("Structure Panel", !self.hide_structure, Action::ToggleStructure),
+                        ] {
+                            if chrome::item(ui, label, if shown { "✓" } else { "" }, false).clicked() {
+                                action = Some(command);
+                            }
+                        }
                         if chrome::item(ui, "Native Decoration", if self.borderless { "" } else { "✓" }, false).clicked() {
                             action = Some(Action::ToggleDecoration);
                         }
@@ -954,6 +975,49 @@ impl Editor {
         }
     }
 
+    fn structure_panel(&mut self, ctx: &egui::Context) {
+        if self.hide_structure || self.dialog.is_some() { return; }
+        let mut start = 0;
+        let mut headings = Vec::new();
+        for line in self.doc.atoms.split_inclusive(|atom| atom.ch == '\n') {
+            if let Some(Atom { block: Block::Heading(level @ 1..=6), .. }) = line.first() {
+                let title: String = line.iter().filter(|atom| atom.ch != '\n').map(|atom| atom.ch).collect();
+                if !title.trim().is_empty() { headings.push((start, *level, title)); }
+            }
+            start += line.len();
+        }
+        if headings.is_empty() { return; }
+        let width = (ctx.content_rect().width() * 0.3).clamp(105.0, 205.0);
+        let top = self.bar_bottom + 20.0;
+        let height = (ctx.content_rect().bottom() - top - 12.0).clamp(chrome::ROW_HEIGHT, 320.0);
+        let current = headings.iter().rfind(|(index, _, _)| *index <= self.selection.head).map(|(index, _, _)| *index);
+        let mut jump = None;
+        egui::Area::new(egui::Id::new("document-structure")).order(egui::Order::Middle)
+            .anchor(egui::Align2::LEFT_TOP, [14.0, top]).default_width(width).fade_in(false)
+            .show(ctx, |ui| {
+                canvas::surface(ctx, egui::Margin::same(4)).show(ui, |ui| {
+                    ui.set_width(width);
+                    chrome::scrollbar().max_height(height).show(ui, |ui| {
+                        ui.set_width(width);
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        for (index, level, title) in &headings {
+                            ui.horizontal(|ui| {
+                                ui.add_space(f32::from(*level - 1) * 7.0);
+                                if chrome::item(ui, title, "", current == Some(*index)).on_hover_text(title.as_str()).clicked() {
+                                    jump = Some(*index);
+                                }
+                            });
+                        }
+                    });
+                });
+            });
+        if let Some(index) = jump {
+            self.close_menus();
+            self.set_selection(Selection::caret(index));
+            ctx.request_repaint();
+        }
+    }
+
     fn document(&mut self, root: &mut egui::Ui) {
         let ctx = &root.ctx().clone();
         let picture_command = self.picture_ui.begin_frame(ctx, self.selection, self.dialog.is_none() &&
@@ -994,7 +1058,11 @@ impl Editor {
             let viewport_height = ui.available_height();
             let source = if self.dialog.is_some() || self.picture_ui.active() { egui::scroll_area::ScrollSource::NONE }
                 else { egui::scroll_area::ScrollSource::default() };
-            chrome::scrollbar().scroll_source(source).auto_shrink([false, false]).show(ui, |ui| {
+            let visibility = if self.hide_scrollbar { egui::scroll_area::ScrollBarVisibility::AlwaysHidden }
+                else { egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded };
+            ui.spacing_mut().scroll = chrome::document_scrollbar_style();
+            chrome::scrollbar().scroll_source(source).scroll_bar_visibility(visibility)
+                .wheel_scroll_multiplier(egui::vec2(1.0, settings.scroll_speed)).auto_shrink([false, false]).show(ui, |ui| {
                 let (offset, paper_width, padding) = settings.bounds(ui.available_width());
                 ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -1071,7 +1139,7 @@ impl Editor {
                             (link.target.starts_with("https://") || link.target.starts_with("http://") || link.target.starts_with("mailto:"))
                         { ctx.open_url(egui::OpenUrl::new_tab(&link.target)); }
                     }
-                    let blank = paper_bottom - ui.cursor().top();
+                    let blank = (paper_bottom - ui.cursor().top()).max(0.0) + settings.bottom_space;
                     if blank > 0.0 && ui.allocate_response(egui::vec2(width, blank), egui::Sense::click()).clicked() &&
                         enabled && picture_command.is_none()
                     {
@@ -1472,6 +1540,7 @@ impl Editor {
                 ("Horizontal padding", &mut layout.horizontal, 240.0),
                 ("Vertical padding", &mut layout.vertical, 240.0),
                 ("Paragraph spacing", &mut layout.paragraph, 100.0),
+                ("Bottom Space Scroll", &mut layout.bottom_space, 2400.0),
             ] {
                 ui.label(label);
                 chrome::numeric_input(ui, value, 0.0..=max, 0, " px");
@@ -1479,6 +1548,9 @@ impl Editor {
             }
             ui.label("Line spacing");
             chrome::numeric_input(ui, &mut layout.line_spacing, 1.0..=3.0, 2, "×");
+            ui.end_row();
+            ui.label("Scrolling Speed");
+            chrome::numeric_input(ui, &mut layout.scroll_speed, 0.25..=4.0, 2, "×");
             ui.end_row();
         });
     }
@@ -1515,6 +1587,7 @@ impl eframe::App for Editor {
             if self.borderless { self.window_chrome.update_caption(ctx, self.caption_maximize); }
         }
         self.document(root);
+        self.structure_panel(ctx);
         self.toolbar(ctx);
         if self.dialog.is_none() { self.dropped_files(ctx); }
         self.dialog(ctx);

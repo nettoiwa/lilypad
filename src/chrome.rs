@@ -40,6 +40,11 @@ pub fn scrollbar_style() -> egui::style::ScrollStyle {
     }
 }
 
+pub fn document_scrollbar_style() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle { floating: false, bar_width: 13.0, bar_outer_margin: 7.0,
+        ..scrollbar_style() }
+}
+
 pub fn button(ui: &mut Ui, label: &str, primary: bool) -> Response {
     ui.add_sized([BUTTON_WIDTH, FIELD_HEIGHT], egui::Button::new(label)
         .corner_radius(0).selected(primary).frame_when_inactive(true).stroke(border()))
