@@ -1,0 +1,10 @@
+/target/
+/.cargo/config.toml
+/.cargo/config
+/.vscode/
+/.idea/
+*.rs.bk
+*.pdb
+/lilypad.exe
+Thumbs.db
+.DS_Store
