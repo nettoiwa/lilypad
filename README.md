@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme/lilypad-2.png" alt="Лиля" width="180">
+  <img src="assets/readme/lilypad-1.png" alt="Лиля" width="180">
 </p>
 
 <h1 align="center">lilypad</h1>
@@ -118,7 +118,7 @@ better call ква. 🐸
 ---
 
 <p align="center">
-  <img src="assets/readme/lilypad-1.png" alt="Лиля" width="145">
+  <img src="assets/readme/lilypad-2.png" alt="Лиля" width="145">
 </p>
 
 <p align="center"><em>никаких вкладочек. никаких облачков. никаких амбиций.<br>только ты, буковки и медленное заболачивание сознания.</em></p>
