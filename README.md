@@ -1,15 +1,18 @@
-<p align="center">
-  <img src="assets/readme/lilypad-1.png" alt="Лиля" width="180">
-</p>
-
 <h1 align="center">lilypad</h1>
 
 <p align="center"><em>маленькое цифровое болотце для большого количества букв ♡</em></p>
 <p align="center"><a href="#english">English version</a> · <a href="#как-выпустить-лягушку-из-коробочки">Сборка</a> · <a href="#-юридическое-кваканье">MIT</a></p>
 
-<p align="center">
-  <img src="assets/readme/lilypad-editor.png" alt="lilypad — screenshot" width="850">
-</p>
+<table align="center" width="100%">
+  <tr>
+    <td width="20%" align="center" valign="middle">
+      <img src="assets/readme/lilypad-1.png" alt="Лиля" width="170">
+    </td>
+    <td width="80%" align="center" valign="middle">
+      <img src="assets/readme/lilypad-editor.png" alt="lilypad — screenshot" width="680">
+    </td>
+  </tr>
+</table>
 
 а лягушкодевочку зовут Лиля ♡
 
