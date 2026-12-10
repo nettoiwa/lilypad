@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="_assets/image-18efd12cfd357f4c-369c-0.png" alt="Лиля" width="180">
+  <img src="assets/readme/lilypad-2.png" alt="Лиля" width="180">
 </p>
 
 <h1 align="center">lilypad</h1>
@@ -8,7 +8,7 @@
 <p align="center"><a href="#english">English version</a> · <a href="#как-выпустить-лягушку-из-коробочки">Сборка</a> · <a href="#-юридическое-кваканье">MIT</a></p>
 
 <p align="center">
-  <img src="_assets/image-18efd1396fd9a9f4-369c-6.png" alt="lilypad — screenshot" width="850">
+  <img src="assets/readme/lilypad-editor.png" alt="lilypad — screenshot" width="850">
 </p>
 
 а лягушкодевочку зовут Лиля ♡
@@ -118,7 +118,7 @@ better call ква. 🐸
 ---
 
 <p align="center">
-  <img src="_assets/image-18efd1301779af88-369c-2.png" alt="Лиля" width="145">
+  <img src="assets/readme/lilypad-1.png" alt="Лиля" width="145">
 </p>
 
 <p align="center"><em>никаких вкладочек. никаких облачков. никаких амбиций.<br>только ты, буковки и медленное заболачивание сознания.</em></p>
