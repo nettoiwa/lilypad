@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::{Path, PathBuf}};
 
+pub const DEFAULT_FONT_SIZE: f32 = 16.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HeadingStyle {
     pub size: f32,
@@ -14,8 +16,8 @@ pub struct HeadingStyle {
 }
 
 pub fn default_headings() -> [HeadingStyle; 3] {
-    [28.0, 23.0, 20.0].map(|size| HeadingStyle {
-        size, bold: true, italic: false, underline: false, caps: false, before: 0.0, after: 0.0,
+    [(28.0, false, true), (18.0, true, true), (16.0, false, false)].map(|(size, underline, caps)| HeadingStyle {
+        size, bold: true, italic: false, underline, caps, before: 0.0, after: 0.0,
     })
 }
 
@@ -71,13 +73,14 @@ pub struct Settings {
     pub family: String,
     pub size: Option<f32>,
     pub hide_tools: bool,
+    pub native_decoration: bool,
     pub layout: DocumentLayout,
     pub headings: [HeadingStyle; 3],
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { family: String::new(), size: None, hide_tools: false, layout: DocumentLayout::default(),
+        Self { family: String::new(), size: None, hide_tools: false, native_decoration: true, layout: DocumentLayout::default(),
             headings: default_headings() }
     }
 }
@@ -166,17 +169,21 @@ mod tests {
         let mut settings = Settings { family: "Golos Text".into(), size: Some(19.0), hide_tools: true,
             layout: DocumentLayout { centered: false, paragraph: 25.0, ..Default::default() }, ..Default::default() };
         settings.headings[1].caps = true;
+        settings.native_decoration = false;
         save_settings(&root, &settings).unwrap();
         let reloaded = read_settings(&root);
         assert_eq!(reloaded.family, settings.family);
         assert_eq!(reloaded.size, settings.size);
         assert_eq!(reloaded.layout, settings.layout);
         assert_eq!(reloaded.headings, settings.headings);
+        assert!(!reloaded.native_decoration);
         let mut legacy = serde_json::to_value(&settings).unwrap();
+        legacy.as_object_mut().unwrap().remove("native_decoration");
         for heading in legacy["headings"].as_array_mut().unwrap() {
             heading.as_object_mut().unwrap().remove("caps");
         }
         let legacy: Settings = serde_json::from_value(legacy).unwrap();
+        assert!(legacy.native_decoration);
         assert!(!legacy.headings.iter().any(|heading| heading.caps));
         for number in 0..11 {
             change_recent(&root, RecentChange::Remember(&root.join(format!("{number}.md")))).unwrap();

@@ -223,3 +223,151 @@ fn native_table_picture_round_trip() {
         Ok(Box::new(Reopen { editor: editor(&cc.egui_ctx, path), frames: 0 }))
     })).unwrap();
 }
+
+#[test]
+#[ignore = "opens a Windows GUI window; set LILYPAD_DESKTOP_TEST_DIR and isolate APPDATA"]
+fn native_decoration_can_be_toggled_with_the_document_open() {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::{Foundation::{HWND, LPARAM, POINT, RECT},
+        Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
+        UI::WindowsAndMessaging::{GetClientRect, HTMAXBUTTON, HTTOPLEFT, SendMessageW, WM_NCHITTEST,
+            WM_NCLBUTTONDOWN, WM_NCLBUTTONUP}};
+
+    struct Probe { editor: Editor, phase: usize, frames: usize }
+
+    impl eframe::App for Probe {
+        fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+            self.editor.ui(ui, frame);
+            let window = frame.winit_window().unwrap();
+            let ctx = ui.ctx();
+            let RawWindowHandle::Win32(handle) = window.window_handle().unwrap().as_raw() else { unreachable!() };
+            let hwnd = handle.hwnd.get() as HWND;
+            let screen_point = |x, y| {
+                let mut point = POINT { x, y };
+                assert_ne!(unsafe { ClientToScreen(hwnd, &mut point) }, 0);
+                ((point.y as u16 as u32) << 16 | point.x as u16 as u32) as LPARAM
+            };
+            self.frames += 1;
+            assert!(self.frames < 250, "window did not reach phase {}", self.phase);
+            assert_eq!(markdown::write(&self.editor.doc), "Рабочий документ");
+            match self.phase {
+                0 if self.frames > 2 => {
+                    assert!(window.is_decorated());
+                    self.editor.safe_action(ctx, Action::ToggleDecoration);
+                }
+                1 if !window.is_decorated() => {
+                    assert_eq!(self.editor.bar_bottom, chrome::CAPTION_HEIGHT);
+                    assert_eq!(unsafe { SendMessageW(hwnd, WM_NCHITTEST, 0, screen_point(1, 1)) }, HTTOPLEFT as isize);
+                    let center = self.editor.caption_maximize.unwrap().center() * ctx.pixels_per_point();
+                    let point = screen_point(center.x.round() as i32, center.y.round() as i32);
+                    assert_eq!(unsafe { SendMessageW(hwnd, WM_NCHITTEST, 0, point) }, HTMAXBUTTON as isize);
+                    unsafe {
+                        SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON as usize, point);
+                        SendMessageW(hwnd, WM_NCLBUTTONUP, HTMAXBUTTON as usize, point);
+                    }
+                }
+                2 if window.is_maximized() => {
+                    let mut client = RECT::default();
+                    let mut origin = POINT::default();
+                    let mut monitor = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                    unsafe {
+                        assert_ne!(GetClientRect(hwnd, &mut client), 0);
+                        assert_ne!(ClientToScreen(hwnd, &mut origin), 0);
+                        assert_ne!(GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut monitor), 0);
+                    }
+                    assert!(origin.x >= monitor.rcWork.left && origin.y >= monitor.rcWork.top);
+                    assert!(origin.x + client.right <= monitor.rcWork.right);
+                    assert!(origin.y + client.bottom <= monitor.rcWork.bottom);
+                    self.editor.safe_action(ctx, Action::ToggleDecoration);
+                }
+                3 if window.is_decorated() => {
+                    assert!(window.is_maximized());
+                    self.editor.safe_action(ctx, Action::ToggleDecoration);
+                }
+                4 if !window.is_decorated() => {
+                    assert!(window.is_maximized());
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+                }
+                5 if !window.is_maximized() => self.editor.safe_action(ctx, Action::ToggleDecoration),
+                6 if window.is_decorated() => {
+                    assert!(self.editor.dirty());
+                    self.editor.accepted_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                _ => {
+                    ctx.request_repaint_after(Duration::from_millis(32));
+                    return;
+                }
+            }
+            self.phase += 1;
+            ctx.request_repaint_after(Duration::from_millis(32));
+        }
+
+        fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { assert_eq!(self.phase, 7); }
+    }
+
+    let dir = PathBuf::from(std::env::var_os("LILYPAD_DESKTOP_TEST_DIR").unwrap());
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("decoration.md");
+    fs::write(&path, "Начальный документ").unwrap();
+    eframe::run_native("lilypad · decoration verification", options(), Box::new(move |cc| {
+        let mut editor = editor(&cc.egui_ctx, path);
+        editor.doc = markdown::parse("Рабочий документ");
+        Ok(Box::new(Probe { editor, phase: 0, frames: 0 }))
+    })).unwrap();
+}
+
+#[test]
+#[ignore = "opens a Windows GUI window"]
+fn windows_ctrl_v_requests_one_paste_before_key_release() {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_MENU, VK_V},
+        WindowsAndMessaging::{SendMessageW, WM_KEYDOWN, WM_KEYUP},
+    };
+
+    #[derive(Default)]
+    struct Probe { chrome: platform::WindowChrome, phase: usize }
+
+    impl eframe::App for Probe {
+        fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+            if self.phase >= 2 { return; }
+            let window = frame.winit_window().unwrap();
+            self.chrome.sync(window, ui.ctx(), self.phase == 0);
+            let RawWindowHandle::Win32(handle) = window.window_handle().unwrap().as_raw() else { unreachable!() };
+            let hwnd = handle.hwnd.get() as _;
+            let mut original = [0; 256];
+            assert_ne!(unsafe { GetKeyboardState(original.as_mut_ptr()) }, 0);
+            let mut pressed = original;
+            pressed[VK_CONTROL as usize] = 0x80;
+            pressed[VK_MENU as usize] = 0;
+            let mut released = pressed;
+            released[VK_CONTROL as usize] = 0;
+
+            let mut requests = [0; 2];
+            for (index, enabled) in [false, true].into_iter().enumerate() {
+                self.chrome.enable_document_paste(enabled);
+                unsafe {
+                    SetKeyboardState(pressed.as_ptr());
+                    SendMessageW(hwnd, WM_KEYDOWN, VK_V as usize, (0x2f << 16) | 1);
+                    requests[index] = self.chrome.take_paste_requests();
+                    // Release Ctrl before V to exercise the ordering that loses the egui shortcut.
+                    SetKeyboardState(released.as_ptr());
+                    SendMessageW(hwnd, WM_KEYUP, VK_V as usize, (0xc02f0001_u32 as i32) as isize);
+                    SetKeyboardState(original.as_ptr());
+                }
+            }
+            assert_eq!(requests, [0, 1]);
+            assert_eq!(self.chrome.take_paste_requests(), 0);
+            self.phase += 1;
+            if self.phase == 2 { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); }
+            else { ui.ctx().request_repaint(); }
+        }
+
+        fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { assert_eq!(self.phase, 2); }
+    }
+
+    eframe::run_native("lilypad · clipboard shortcut verification", options(), Box::new(|_| {
+        Ok(Box::new(Probe::default()))
+    })).unwrap();
+}

@@ -119,6 +119,20 @@ impl Document {
         let start = range.start.min(self.len());
         let end = range.end.clamp(start, self.len());
         let mut block = self.block(start);
+        if start == self.start(start) {
+            let starts_block = |at: usize| matches!(self.atoms.get(at).map(|atom| atom.block),
+                Some(Block::Heading(_) | Block::TableHead));
+            if start == end && starts_block(start) && (text == "\n" || text.strip_prefix(PARAGRAPH_SEPARATOR) == Some("")) {
+                self.atoms.insert(start, Atom::newline(Block::Paragraph, LineBreak::Soft));
+                return 1;
+            }
+            if end == start + 1 && text.is_empty() && block == Block::Paragraph &&
+                self.atoms[start].ch == '\n' && starts_block(end)
+            {
+                self.atoms.remove(start);
+                return 0;
+            }
+        }
         let style = style.unwrap_or_else(|| self.style(start));
         let link = start.checked_sub(1).and_then(|i| self.atoms[i].link.as_ref())
             .filter(|left| self.atoms.get(end).and_then(|atom| atom.link.as_ref()) == Some(*left))
@@ -179,6 +193,41 @@ impl Document {
             }
         }
         if last == self.len() { self.tail = current; }
+    }
+
+    pub fn insert_fragment(&mut self, range: Range<usize>, mut fragment: Document) -> usize {
+        let start = range.start;
+        let mut end = range.end;
+        let block = self.block(start);
+        let inline = fragment.tail == Block::Paragraph && fragment.atoms.iter().all(|atom| atom.ch != '\n');
+        if inline {
+            for atom in &mut fragment.atoms { atom.block = block; }
+            let after = start + fragment.len();
+            self.atoms.splice(range, fragment.atoms);
+            if after == self.len() { self.tail = block; }
+            return after;
+        }
+
+        if start != self.start(start) {
+            fragment.atoms.insert(0, Atom::newline(block, LineBreak::Paragraph));
+        }
+        let after = start + fragment.len();
+        if let Some(next) = self.atoms.get(end) {
+            if next.ch != '\n' {
+                if fragment.atoms.last().is_none_or(|atom| atom.ch != '\n') {
+                    fragment.atoms.push(Atom::newline(fragment.tail, LineBreak::Paragraph));
+                }
+            } else if fragment.atoms.last().is_some_and(|atom| atom.ch == '\n') {
+                // Reuse the break at the end of the replaced line.
+                end += 1;
+            } else {
+                self.atoms[end].block = fragment.tail;
+            }
+        } else {
+            self.tail = fragment.tail;
+        }
+        self.atoms.splice(start..end, fragment.atoms);
+        after
     }
 
     pub fn insert_picture(&mut self, range: Range<usize>, picture: Picture) -> usize {

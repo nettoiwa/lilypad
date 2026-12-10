@@ -15,7 +15,7 @@ mod desktop_qa;
 
 use document::{Atom, Block, Document, History, Link, Selection, BOLD, CELL, ITALIC, LINE_SEPARATOR, PARAGRAPH_SEPARATOR, RULE, STRIKE};
 use eframe::egui::{self, Key, Modifiers, ViewportCommand};
-use preferences::{DocumentLayout, HeadingStyle, RecentChange, Settings, clean_headings, default_headings};
+use preferences::{DEFAULT_FONT_SIZE, DocumentLayout, HeadingStyle, RecentChange, Settings, clean_headings, default_headings};
 use typefaces::TypefaceCatalog;
 use std::{cell::RefCell, collections::HashMap, fs, path::{Path, PathBuf}, process::Command, sync::Arc};
 
@@ -23,23 +23,30 @@ const MARKDOWN: &str = "Markdown";
 
 fn main() -> eframe::Result {
     let path = std::env::args_os().nth(1).map(PathBuf::from);
+    let preferences = platform::preferences();
+    let settings = preferences.as_deref().map_or_else(Settings::default, preferences::read_settings);
     let icon = image::load_from_memory_with_format(
-        include_bytes!(concat!(env!("OUT_DIR"), "/lilypad.ico")), image::ImageFormat::Ico)
-        .expect("generated icon").into_rgba8();
+        include_bytes!("../assets/lilypad.ico"), image::ImageFormat::Ico)
+        .expect("bundled icon").into_rgba8();
+    let caption_icon = image::imageops::resize(&icon, 36, 36, image::imageops::FilterType::Lanczos3);
     let icon = egui::IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([780.0, 740.0])
-            .with_min_inner_size([365.0, 270.0]).with_icon(icon).with_drag_and_drop(true),
+            .with_min_inner_size([365.0, 270.0]).with_decorations(settings.native_decoration)
+            .with_icon(icon).with_drag_and_drop(true),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
     eframe::run_native("lilypad", options, Box::new(move |cc| {
         canvas::setup(&cc.egui_ctx);
-        let window_state = platform::preferences().map(|root| {
+        let window_state = preferences.map(|root| {
             window_state::WindowState::open(root.join("window.json"), cc.winit_window().map(Arc::as_ref))
         });
-        let mut editor = Editor { window_state, catalog: Some(TypefaceCatalog::load()), ..Default::default() };
-        editor.load_preferences();
+        let caption_icon = cc.egui_ctx.load_texture("lilypad-caption-icon",
+            egui::ColorImage::from_rgba_unmultiplied([36, 36], caption_icon.as_raw()), egui::TextureOptions::LINEAR);
+        let mut editor = Editor { window_state, caption_icon: Some(caption_icon),
+            catalog: Some(TypefaceCatalog::load()), ..Default::default() };
+        editor.apply_preferences(settings);
         editor.apply_typefaces(&cc.egui_ctx, None);
         if let Some(path) = path {
             if let Err(error) = editor.open(path) { editor.dialog = Some(Dialog::Error(error)); }
@@ -53,7 +60,7 @@ enum Action {
     New, Open, Save, SaveAs, Close,
     Undo, Redo, Cut, Copy, Paste, SelectAll, Find, FindNext,
     Style(u8), Block(Block), Link, AddTable, AddImage, ResizeImage,
-    Font, Layout, ToggleTools, Zoom(f32), About, Recent(usize), ClearRecent, DeleteImage,
+    Font, Layout, ToggleTools, ToggleDecoration, Zoom(f32), About, Recent(usize), ClearRecent, DeleteImage,
 }
 
 enum Dialog {
@@ -84,6 +91,10 @@ enum FontDropdown { Family, Size }
 #[derive(Default)]
 struct Editor {
     window_state: Option<window_state::WindowState>,
+    window_chrome: platform::WindowChrome,
+    borderless: bool,
+    caption_icon: Option<egui::TextureHandle>,
+    caption_maximize: Option<egui::Rect>,
     doc: Document,
     saved: Document,
     source: String,
@@ -123,25 +134,33 @@ enum Menu { File, Edit, Format, View, Help }
 impl Editor {
     fn dirty(&self) -> bool { self.doc != self.saved }
 
+    fn display_filename(&self) -> String {
+        let name = self.path.as_deref().and_then(Path::file_name)
+            .map_or_else(|| "Untitled".into(), |name| name.to_string_lossy());
+        let star = if self.dirty() { " *" } else { "" };
+        format!("{name}{star}")
+    }
+
     fn id() -> egui::Id { egui::Id::new("document") }
 
-    fn load_preferences(&mut self) {
-        let settings = platform::preferences().map_or_else(Settings::default, |root| preferences::read_settings(&root));
+    fn apply_preferences(&mut self, settings: Settings) {
         if let Some(catalog) = &self.catalog {
             self.font_family = catalog.names.iter().find(|name| **name == settings.family)
                 .cloned().unwrap_or_else(|| catalog.default_family());
         }
-        self.font.size = settings.size.filter(|v| (9.0..=96.0).contains(v)).unwrap_or(15.0);
+        self.font.size = settings.size.filter(|v| (9.0..=96.0).contains(v)).unwrap_or(DEFAULT_FONT_SIZE);
         self.font.headings = settings.headings;
         clean_headings(&mut self.font.headings);
         self.hide_tools = settings.hide_tools;
+        self.borderless = !settings.native_decoration;
         self.layout = settings.layout.clean();
     }
 
     fn save_preferences(&self) {
         if let Some(root) = platform::preferences() {
             let _ = preferences::save_settings(&root, &Settings { family: self.font_family.clone(),
-                size: Some(self.font.size), hide_tools: self.hide_tools, layout: self.layout, headings: self.font.headings });
+                size: Some(self.font.size), hide_tools: self.hide_tools, native_decoration: !self.borderless,
+                layout: self.layout, headings: self.font.headings });
         }
     }
 
@@ -241,6 +260,44 @@ impl Editor {
         let after = change(&mut self.doc, selection);
         self.record(previous, selection);
         self.set_selection(after);
+    }
+
+    fn paste_text(&mut self, text: &str) {
+        if text.is_empty() { return; }
+        let text = text.replace(['\0', document::IMAGE], "");
+        if text.is_empty() { return; }
+        let fragment = markdown::parse(&text);
+        let formatted = fragment.tail != Block::Paragraph || fragment.atoms.iter().any(|atom| {
+            atom.block != Block::Paragraph || atom.style != 0 || atom.link.is_some() || atom.picture.is_some() ||
+                atom.line_break != document::LineBreak::Soft
+        }) || fragment.text() != text.replace("\r\n", "\n").replace('\r', "\n");
+        let style = self.typing_style;
+        self.edit(|doc, selection| {
+            let range = selection.range();
+            let block = doc.block(range.start);
+            let structural = fragment.atoms.iter().any(|atom| atom.block != Block::Paragraph || atom.ch == '\n');
+            let after = if formatted && !matches!(block, Block::Literal | Block::Rule) && (!block.table() || !structural) {
+                doc.insert_fragment(range, fragment)
+            } else {
+                let plain = if block.table() && doc.start(range.start) == doc.start(range.end) {
+                    text.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ")
+                } else { text };
+                let start = range.start;
+                start + doc.replace(range, &plain, style)
+            };
+            Selection::caret(after)
+        });
+    }
+
+    fn clipboard_text() -> Option<String> {
+        arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()).ok()
+            .filter(|text| !text.is_empty())
+    }
+
+    fn paste_content(&mut self, image: Option<image::DynamicImage>, text: Option<&str>) -> Result<(), String> {
+        if let Some(image) = image { self.insert_image(image, String::new())?; }
+        else if let Some(text) = text { self.paste_text(text); }
+        Ok(())
     }
 
     fn image_at_selection(&self) -> Option<usize> {
@@ -371,16 +428,9 @@ impl Editor {
                 if let Some(index) = self.selected_picture() { self.delete_picture(index); }
             }
             Action::Paste => {
-                if let Some(image) = assets::clipboard() {
-                    self.insert_image(image, String::new())?;
-                } else if let Ok(text) = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
-                    let style = self.typing_style;
-                    self.edit(|doc, selection| {
-                        let range = selection.range();
-                        let inserted = doc.replace(range.clone(), &text, style);
-                        Selection::caret(range.start + inserted)
-                    });
-                }
+                let image = assets::clipboard();
+                let text = if image.is_none() { Self::clipboard_text() } else { None };
+                self.paste_content(image, text.as_deref())?;
             }
             Action::SelectAll => self.set_selection(Selection { anchor: 0, head: self.doc.len() }),
             Action::Find => self.show(Dialog::Find { query: self.last_query.clone(), matches: true }),
@@ -455,6 +505,11 @@ impl Editor {
             Action::ToggleTools => {
                 self.hide_tools = !self.hide_tools;
                 self.save_preferences();
+            }
+            Action::ToggleDecoration => {
+                self.borderless = !self.borderless;
+                self.save_preferences();
+                ctx.request_repaint();
             }
             Action::Zoom(delta) => {
                 ctx.set_zoom_factor(if delta == 0.0 { 1.0 } else { (ctx.zoom_factor() + delta).clamp(0.65, 2.0) });
@@ -536,21 +591,7 @@ impl Editor {
                 return;
             }
         }
-        // egui-winit consumes the key-down for Paste and only emits text paste
-        // events. The key-up still reaches the app when the clipboard is image-only.
-        let (paste_text, paste_released) = ctx.input(|input| {
-            let paste_text = input.events.iter().any(|event| matches!(event, egui::Event::Paste(_)));
-            let paste_released = input.events.iter().any(|event| matches!(event,
-                egui::Event::Key { key: Key::V, modifiers, pressed: false, .. } if modifiers.command
-            ));
-            (paste_text, paste_released)
-        });
-        if (paste_text || paste_released) && let Some(bitmap) = assets::clipboard() {
-            ctx.input_mut(|input| input.events.retain(|event| !matches!(event, egui::Event::Paste(_))));
-            if paste_released && let Err(error) = self.insert_image(bitmap, String::new()) {
-                self.show(Dialog::Error(error));
-            }
-        }
+        self.paste_shortcut(ctx, assets::clipboard);
         if self.doc.block(self.selection.head).table() && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Tab)) {
             let start = self.selection.head;
             let next = self.doc.atoms[start..].iter().position(|atom| atom.ch == CELL || atom.ch == '\n')
@@ -559,24 +600,74 @@ impl Editor {
         }
     }
 
+    fn paste_shortcut(&mut self, ctx: &egui::Context, read_image: impl Fn() -> Option<image::DynamicImage>) {
+        if self.open_menu.is_none() && self.context_at.is_none() {
+            let mut pastes = Vec::new();
+            let released = ctx.input_mut(|input| {
+                input.events.retain_mut(|event| {
+                    if let egui::Event::Paste(text) = event {
+                        pastes.push(std::mem::take(text));
+                        false
+                    } else { true }
+                });
+                input.events.iter().any(|event| match event {
+                    egui::Event::Key { key, modifiers, pressed: false, .. } =>
+                        (*key == Key::V && modifiers.command) || *key == Key::Paste ||
+                        (cfg!(windows) && *key == Key::Insert && modifiers.shift),
+                    _ => false,
+                })
+            });
+            for text in &pastes {
+                if let Err(error) = self.paste_content(read_image(), Some(text)) {
+                    self.show(Dialog::Error(error));
+                    return;
+                }
+            }
+            // egui-winit emits Paste on key-down only when the clipboard has text.
+            if released && pastes.is_empty() && Self::clipboard_text().is_none() &&
+                let Err(error) = self.paste_content(read_image(), None)
+            {
+                self.show(Dialog::Error(error));
+            }
+        }
+    }
+
     fn menu(&mut self, root: &mut egui::Ui) {
         let ctx = &root.ctx().clone();
         let open = self.open_menu;
         let mut buttons = Vec::new();
-        let bar = egui::Panel::top("menus").exact_size(25.0).resizable(false).show_separator_line(false)
+        let height = if self.borderless { chrome::CAPTION_HEIGHT } else { 25.0 };
+        let mut caption_close = false;
+        let filename = self.borderless.then(|| self.display_filename());
+        self.caption_maximize = None;
+        let bar = egui::Panel::top("menus").exact_size(height).resizable(false).show_separator_line(false)
             .frame(egui::Frame::NONE.fill(canvas::CHROME)).show(root, |ui| {
+                let bar = ui.max_rect();
+                let padding = if self.borderless { 10.0 } else { 16.0 };
+                let mut brand = egui::Rect::NOTHING;
                 ui.add_enabled_ui(self.dialog.is_none(), |ui| ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
+                    if self.borderless { brand = chrome::caption_brand(ui, self.caption_icon.as_ref()); }
                     for (menu, label) in [(Menu::File, "File"), (Menu::Edit, "Edit"),
                         (Menu::Format, "Format"), (Menu::View, "View"), (Menu::Help, "Help")] {
-                        buttons.push((menu, chrome::tab(ui, label, open == Some(menu))));
+                        buttons.push((menu, chrome::tab(ui, label, open == Some(menu), height, padding)));
                     }
                 }));
+                if let Some(filename) = &filename {
+                    let menu_right = buttons.last().map_or(bar.left(), |(_, response)| response.rect.right());
+                    (caption_close, self.caption_maximize) = chrome::caption(ui, bar, brand, menu_right, filename,
+                        self.dialog.is_none(), self.window_chrome.maximize_hovered());
+                }
                 let line = canvas::snap_point(ctx, ui.max_rect().left_bottom());
                 ui.painter().hline(line.x..=ui.max_rect().right(), line.y - canvas::pixel_size(ctx) * 0.5,
                     egui::Stroke::new(canvas::pixel_size(ctx), canvas::BORDER));
             });
         self.bar_bottom = canvas::snap_point(ctx, bar.response.rect.left_bottom()).y;
+        if caption_close {
+            self.close_menus();
+            self.safe_action(ctx, Action::Close);
+            return;
+        }
         if self.dialog.is_some() {
             self.close_menus();
             return;
@@ -611,10 +702,11 @@ impl Editor {
         let mut menu_rect = None;
         if let Some((menu, button)) = buttons.iter().find(|(menu, _)| Some(*menu) == self.open_menu) {
             let at = egui::pos2(canvas::snap_point(ctx, button.rect.min).x, self.bar_bottom);
-            let width = match menu { Menu::Help => 146.0, Menu::View => 203.0, _ => 193.0 };
+            let width: f32 = match menu { Menu::Help => 146.0, Menu::View => 203.0, _ => 193.0 };
+            let width = width.min((ctx.content_rect().right() - at.x - 6.0).max(28.0));
             let height = match menu {
                 Menu::File => 6.0 * 22.0 + 14.0, Menu::Edit => 8.0 * 22.0 + 14.0,
-                Menu::Format => 14.0 * 22.0 + 21.0, Menu::View => 5.0 * 22.0 + 7.0,
+                Menu::Format => 14.0 * 22.0 + 21.0, Menu::View => 6.0 * 22.0 + 7.0,
                 Menu::Help => 22.0,
             };
             let popup = chrome::popup(ctx, "main-menu", at, width, height, |ui| {
@@ -666,6 +758,9 @@ impl Editor {
                         menu_item(ui, "Document Layout…", "", Action::Layout, &mut action);
                         let label = if self.hide_tools { "Show Formatting Toolbar" } else { "Hide Formatting Toolbar" };
                         menu_item(ui, label, "", Action::ToggleTools, &mut action);
+                        if chrome::item(ui, "Native Decoration", if self.borderless { "" } else { "✓" }, false).clicked() {
+                            action = Some(Action::ToggleDecoration);
+                        }
                         chrome::divider(ui, 4.0);
                         menu_item(ui, "Zoom In", "Ctrl++", Action::Zoom(0.1), &mut action);
                         menu_item(ui, "Zoom Out", "Ctrl+-", Action::Zoom(-0.1), &mut action);
@@ -1081,7 +1176,7 @@ impl Editor {
                         font_anchors = Some(anchors);
                         if reset {
                             font.family = default_family.clone().unwrap_or_default();
-                            font.size = "15".into();
+                            font.size = DEFAULT_FONT_SIZE.to_string();
                             font.headings = default_headings();
                             font.dropdown = None;
                             reset_fonts = true;
@@ -1266,7 +1361,7 @@ impl Editor {
                 chrome::button(ui, "Reset", false).on_hover_text("Reset typography to defaults").clicked()
             }).inner
         }).inner;
-        let points = Self::font_size(&font.size).unwrap_or(15.0);
+        let points = Self::font_size(&font.size).unwrap_or(DEFAULT_FONT_SIZE);
         let preview = canvas::DocumentFont { size: points, italic_faces: italics, headings: font.headings, preview: true };
         canvas::surface(ui.ctx(), egui::Margin::same(10)).fill(canvas::PAPER).show(ui, |ui| {
             ui.set_width((width - 22.0).max(1.0));
@@ -1406,16 +1501,27 @@ impl eframe::App for Editor {
             if self.dialog.is_none() { self.show(Dialog::Close); }
         }
         if self.title.is_empty() { self.set_selection(Selection::default()); }
+        let paste_requests = self.window_chrome.take_paste_requests();
+        if self.dialog.is_none() {
+            for _ in 0..paste_requests {
+                self.safe_action(ctx, Action::Paste);
+                if self.dialog.is_some() { break; }
+            }
+        }
         if self.dialog.is_none() { self.shortcuts(ctx); }
         self.menu(root);
+        if let Some(window) = frame.winit_window() {
+            self.window_chrome.sync(window, ctx, !self.borderless);
+            if self.borderless { self.window_chrome.update_caption(ctx, self.caption_maximize); }
+        }
         self.document(root);
         self.toolbar(ctx);
         if self.dialog.is_none() { self.dropped_files(ctx); }
         self.dialog(ctx);
-        let filename = self.path.as_deref().and_then(Path::file_name)
-            .map_or_else(|| "Untitled".into(), |name| name.to_string_lossy());
-        let star = if self.dirty() { " *" } else { "" };
-        let title = format!("{filename}{star} — lilypad");
+        self.window_chrome.enable_document_paste(self.dialog.is_none() && self.open_menu.is_none() &&
+            self.context_at.is_none() && !self.picture_ui.active());
+        if self.borderless { chrome::window_outline(ctx); }
+        let title = format!("{} — lilypad", self.display_filename());
         if title != self.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.title = title;
@@ -1432,6 +1538,68 @@ mod interface_tests {
     use super::*;
     use egui::{Color32, Context, RawInput, Rect, Shape, Vec2, ViewportId};
 
+    #[test]
+    fn clipboard_image_takes_priority_and_is_saved_next_to_the_markdown() {
+        let ctx = Context::default();
+        let root = std::env::temp_dir().join(format!("lilypad-clipboard-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let pixels = image::RgbaImage::from_pixel(13, 9, image::Rgba([20, 45, 70, 180]));
+        for already_saved in [false, true] {
+            let path = root.join(if already_saved { "existing.md" } else { "new.md" });
+            let mut editor = Editor { path: already_saved.then(|| path.clone()), ..Default::default() };
+            let input = RawInput { events: vec![egui::Event::Paste("https://example.com/image.png".into())], ..Default::default() };
+            ctx.run_ui(input, |ui| editor.paste_shortcut(ui.ctx(), || Some(pixels.clone().into())))
+                .textures_delta.clear();
+            let picture = editor.doc.atoms.iter().find_map(|atom| atom.picture.as_ref()).unwrap();
+            let asset = picture.local_path(&root).unwrap();
+            assert!(asset.starts_with(root.join("_assets")));
+            assert_eq!(asset.exists(), already_saved);
+            let markdown = markdown::write(&editor.doc);
+            assert!(markdown.contains("![](<_assets/image-"));
+            assert!(!markdown.contains("example.com"));
+
+            if !already_saved { editor.path = Some(path.clone()); }
+            assert!(editor.save(false).unwrap());
+            assert_eq!(assets::load(&asset).unwrap().to_rgba8(), pixels);
+            let mut reopened = Editor::default();
+            reopened.open(path).unwrap();
+            assert_eq!(reopened.doc, editor.doc);
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn clipboard_markdown_preserves_structure_selection_and_history() {
+        let ctx = Context::default();
+        let mut editor = Editor::default();
+        editor.doc = markdown::parse("До старого текста после.");
+        editor.set_selection(Selection { anchor: 3, head: 17 });
+        let prior = editor.doc.clone();
+        let input = RawInput { events: vec![egui::Event::Paste("**жирный** и _курсив_".into())], ..Default::default() };
+        ctx.memory_mut(|memory| memory.request_focus(Editor::id()));
+        ctx.run_ui(input, |ui| editor.paste_shortcut(ui.ctx(), || None)).textures_delta.clear();
+        assert_eq!(markdown::write(&editor.doc), "До **жирный** и _курсив_ после.");
+        assert_eq!(editor.selection.head, 3 + "жирный и курсив".chars().count());
+        editor.safe_action(&ctx, Action::Undo);
+        assert_eq!(editor.doc, prior);
+        editor.safe_action(&ctx, Action::Redo);
+        assert!(editor.doc.atoms.iter().any(|atom| atom.style == BOLD));
+
+        editor.doc = Document::default();
+        editor.set_selection(Selection::default());
+        editor.paste_text("# Сцена\r\n\r\n> Реплика\r\n\r\n| Кадр | Звук |\r\n| --- | --- |\r\n| [ссылка](https://example.com) | тишина |");
+        assert_eq!(editor.doc.block(0), Block::Heading(1));
+        assert!(editor.doc.atoms.iter().any(|atom| atom.block == Block::Quote));
+        assert!(editor.doc.atoms.iter().any(|atom| atom.block == Block::TableRow));
+        assert!(editor.doc.atoms.iter().any(|atom| atom.link.is_some()));
+        assert_eq!(markdown::parse(&markdown::write(&editor.doc)), editor.doc);
+
+        editor.doc = markdown::parse("НачалоКонец");
+        editor.set_selection(Selection::caret(6));
+        editor.paste_text("## Сцена");
+        assert_eq!(markdown::write(&editor.doc), "Начало\n\n## Сцена\n\nКонец");
+    }
+
     fn frame(ctx: &Context, scale: f32, draw: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
         let mut input = RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(780.0, 740.0))),
             ..Default::default() };
@@ -1442,6 +1610,67 @@ mod interface_tests {
     fn frame_with_help(ctx: &Context, editor: &mut Editor, scale: f32) -> egui::FullOutput {
         let _ = frame(ctx, scale, |ui| editor.menu(ui));
         frame(ctx, scale, |ui| editor.menu(ui))
+    }
+
+    #[test]
+    fn borderless_caption_keeps_menus_stable_and_uses_the_available_space() {
+        let ctx = Context::default();
+        canvas::setup(&ctx);
+        let catalog = TypefaceCatalog::load();
+        let filename = "example.md".to_owned();
+        let mut editor = Editor { borderless: true, path: Some(filename.clone().into()), ..Default::default() };
+        canvas::install_fonts(&ctx, &mut editor.font, &catalog, &catalog.default_family(), None);
+        for scale in [1.0, 1.25, 1.5, 1.0] {
+            let mut out = frame(&ctx, scale, |ui| editor.menu(ui));
+            out.textures_delta.clear();
+            let title = out.shapes.iter().find_map(|clipped| match &clipped.shape {
+                Shape::Text(shape) if shape.galley.job.text == filename => Some(shape),
+                _ => None,
+            }).unwrap();
+            assert!(!title.galley.elided);
+            assert_eq!(title.galley.rows.len(), 1);
+            assert!((title.pos.x + title.galley.size().x * 0.5 - 390.0).abs() <= 1.0);
+            assert!(title.pos.x + title.galley.size().x <= editor.caption_maximize.unwrap().left());
+            assert!((editor.bar_bottom - chrome::CAPTION_HEIGHT).abs() <= 1.0);
+        }
+
+        let mut positions = None;
+        for width in [501.0, 499.0, 470.0, 365.0] {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 740.0))),
+                ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| editor.menu(ui));
+            out.textures_delta.clear();
+            let menu_positions: Vec<_> = out.shapes.iter().filter_map(|clipped| match &clipped.shape {
+                Shape::Text(shape) if matches!(shape.galley.job.text.as_str(), "File" | "Edit" | "Format" | "View" | "Help") => Some(shape.pos.x),
+                _ => None,
+            }).collect();
+            assert_eq!(menu_positions.len(), 5);
+            if let Some(previous) = &positions { assert_eq!(previous, &menu_positions); }
+            else { positions = Some(menu_positions); }
+            let title = out.shapes.iter().find_map(|clipped| match &clipped.shape {
+                Shape::Text(shape) if shape.galley.job.text == filename => Some(shape),
+                _ => None,
+            });
+            if width > 365.0 {
+                let title = title.unwrap();
+                assert!(!title.galley.elided);
+                assert!(title.pos.x >= *positions.as_ref().unwrap().last().unwrap());
+            } else { assert!(title.is_none()); }
+        }
+
+        let point = egui::pos2(590.0, 15.0);
+        let mut now = 0.0;
+        let mut commands = Vec::new();
+        for pressed in [true, false, true, false] {
+            now += 0.05;
+            let event = egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(780.0, 740.0))),
+                events: vec![egui::Event::PointerMoved(point), event], time: Some(now), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| editor.menu(ui));
+            commands.extend(std::mem::take(&mut out.viewport_output.get_mut(&ViewportId::ROOT).unwrap().commands));
+            out.textures_delta.clear();
+        }
+        assert!(commands.iter().any(|cmd| matches!(cmd, ViewportCommand::Maximized(true))));
     }
 
     #[test]
@@ -1489,7 +1718,7 @@ mod interface_tests {
                 } else {
                     width_with_toolbar = Some(text.galley.job.wrap.max_width);
                 }
-                assert!(text.galley.job.sections.iter().all(|section| section.format.font_id.size == 15.0));
+                assert!(text.galley.job.sections.iter().all(|section| section.format.font_id.size == DEFAULT_FONT_SIZE));
                 assert!(text.galley.rows.iter().all(|row| {
                     let y = row.pos.y * scale;
                     (y - y.round()).abs() < 0.0001
@@ -1509,7 +1738,7 @@ mod interface_tests {
         canvas::install_fonts(&ctx, &mut editor.font, &catalog, &catalog.default_family(), None);
         let source = "# Заголовок\n\nТекст\n\nИ ещё текст";
         editor.doc = markdown::parse(source);
-        let text = editor.doc.text();
+        let text = editor.doc.text().replacen("Заголовок", "ЗАГОЛОВОК", 1);
         let before = editor.doc.clone();
         for (window, expected_x, expected_width) in [(1100.0, 198.0, 704.0), (420.0, 48.0, 324.0)] {
             let input = RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(window, 740.0))),
@@ -1673,7 +1902,7 @@ mod interface_tests {
             let doc = markdown::parse(text);
             let out = frame(&ctx, scale, |ui| {
                 let galley = canvas::layout(ui, &doc, 760.0, font, DocumentLayout::default());
-                assert_eq!(galley.job.sections[0].format.font_id.size, 15.0);
+                assert_eq!(galley.job.sections[0].format.font_id.size, DEFAULT_FONT_SIZE);
                 assert_eq!(galley.pixels_per_point, scale);
                 ui.painter().galley(egui::pos2(12.0 / scale, 12.0 / scale), galley, canvas::INK);
             });
@@ -1720,6 +1949,42 @@ mod interface_tests {
             if let Some(path) = std::env::var_os("LILYPAD_DIAGNOSTIC_DIR") {
                 raster.save(PathBuf::from(path).join(format!("segoe-lilypad-{dpi}.png"))).unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn enter_before_a_heading_or_image_table_preserves_the_original_block() {
+        let ctx = Context::default();
+        canvas::setup(&ctx);
+        let catalog = TypefaceCatalog::load();
+        let mut editor = Editor { font_family: catalog.default_family(), catalog: Some(catalog), ..Default::default() };
+        editor.apply_typefaces(&ctx, None);
+        let mut now = 0.0;
+        let mut draw = |editor: &mut Editor, key: Option<Key>| {
+            now += 0.2;
+            let events = key.into_iter().map(|key| egui::Event::Key { key, physical_key: None,
+                pressed: true, repeat: false, modifiers: Modifiers::NONE }).collect();
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(700.0, 620.0))),
+                events, time: Some(now), ..Default::default() };
+            ctx.run_ui(input, |ui| editor.document(ui)).textures_delta.clear();
+        };
+        for (markdown, block) in [
+            ("# **Сцена**", Block::Heading(1)),
+            ("## _Кадр_", Block::Heading(2)),
+            ("| ![A](a.png) | ![B](b.png) |\n| --- | --- |\n| ![C](c.png) | |", Block::TableHead),
+        ] {
+            editor.doc = markdown::parse(&format!("Перед блоком\n\n{markdown}"));
+            let original = editor.doc.clone();
+            let start = original.atoms.iter().position(|atom| atom.block == block).unwrap();
+            editor.set_selection(Selection::caret(start));
+            draw(&mut editor, None::<Key>);
+            draw(&mut editor, Some(Key::Enter));
+            assert_eq!(editor.selection.head, start + 1);
+            assert_eq!(editor.doc.atoms[start], Atom::newline(Block::Paragraph, Default::default()));
+            assert_eq!(editor.doc.atoms[start + 1..], original.atoms[start..]);
+            assert_eq!(markdown::parse(&markdown::write(&editor.doc)), editor.doc);
+            draw(&mut editor, Some(Key::Backspace));
+            assert_eq!(editor.doc, original);
         }
     }
 
@@ -1927,6 +2192,7 @@ mod interface_tests {
         let original = markdown::write(&doc);
         font.headings[0] = HeadingStyle { size: 37.0, bold: false, italic: true, underline: true, caps: true, before: 12.0, after: 9.0 };
         font.headings[1].size = 19.0;
+        font.headings[1].caps = false;
         font.headings[2].size = 16.0;
         let _ = frame(&ctx, 1.0, |ui| {
             let galley = canvas::layout(ui, &doc, 250.0, font, DocumentLayout::default());

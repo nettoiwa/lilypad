@@ -1,7 +1,7 @@
 use crate::{
     assets,
     document::{Atom, Block, Document, LineBreak, Picture, Selection, BOLD, CELL, ITALIC, STRIKE},
-    preferences::{DocumentLayout, HeadingStyle, default_headings},
+    preferences::{DEFAULT_FONT_SIZE, DocumentLayout, HeadingStyle, default_headings},
     typefaces::TypefaceCatalog,
 };
 use eframe::egui::{
@@ -34,7 +34,7 @@ pub struct DocumentFont {
 }
 
 impl Default for DocumentFont {
-    fn default() -> Self { Self { size: 15.0, italic_faces: [false; 2], headings: default_headings(), preview: false } }
+    fn default() -> Self { Self { size: DEFAULT_FONT_SIZE, italic_faces: [false; 2], headings: default_headings(), preview: false } }
 }
 
 pub fn logo_font() -> FontId { FontId::new(38.0, FontFamily::Name("caveat".into())) }
@@ -113,6 +113,12 @@ pub fn install_fonts(ctx: &egui::Context, font: &mut DocumentFont, catalog: &Typ
         fonts.font_data.insert("system-ui".into(), tune(data));
         fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "system-ui".into());
     }
+    let mut bold_ui = fonts.families[&FontFamily::Proportional].clone();
+    if let Some(data) = catalog.face(&catalog.default_family(), true, false) {
+        fonts.font_data.insert("system-ui-bold".into(), tune(data));
+        bold_ui.insert(0, "system-ui-bold".into());
+    }
+    fonts.families.insert(FontFamily::Name("ui-bold".into()), bold_ui);
     for (index, data) in faces.into_iter().enumerate() {
         let key = FACE_KEYS[index];
         let mut fallback = fonts.families[&FontFamily::Proportional].clone();

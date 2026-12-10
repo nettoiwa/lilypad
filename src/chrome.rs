@@ -6,6 +6,15 @@ const FIELD_HEIGHT: f32 = 28.0;
 const BUTTON_WIDTH: f32 = 82.0;
 pub const FORM_WIDTH: f32 = 270.0;
 pub const BACKDROP: Color32 = Color32::from_black_alpha(56);
+pub const CAPTION_HEIGHT: f32 = 29.0;
+const WINDOW_BORDER: Color32 = Color32::from_rgb(79, 104, 73);
+
+pub fn window_outline(ctx: &egui::Context) {
+    let screen = ctx.content_rect();
+    let rect = Rect::from_min_max(canvas::snap_point(ctx, screen.min), canvas::snap_point(ctx, screen.max));
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("window-outline")))
+        .rect_stroke(rect, 0, Stroke::new(canvas::pixel_size(ctx), WINDOW_BORDER), egui::StrokeKind::Inside);
+}
 
 fn border() -> Stroke { Stroke::new(1.0_f32, BORDER) }
 
@@ -111,15 +120,135 @@ pub fn dialog<R>(ctx: &egui::Context, title: &str, preferred_width: f32, content
         }).inner
 }
 
-pub fn tab(ui: &mut Ui, label: &str, active: bool) -> Response {
+pub fn tab(ui: &mut Ui, label: &str, active: bool, height: f32, padding: f32) -> Response {
     let text = ui.painter().layout_no_wrap(label.into(), FontId::proportional(13.0), INK);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(text.size().x.ceil() + 16.0, 25.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(text.size().x.ceil() + padding, height), Sense::click());
     let rect = Rect::from_min_max(canvas::snap_point(ui.ctx(), rect.min), canvas::snap_point(ui.ctx(), rect.max));
     if active || response.hovered() {
         ui.painter().rect_filled(rect, 0.0, if active { ACTIVE } else { HOVER });
     }
     ui.painter().galley(rect.center() - text.size() * 0.5, text, INK);
     response
+}
+
+pub fn caption_brand(ui: &mut Ui, icon: Option<&egui::TextureHandle>) -> Rect {
+    let text = ui.painter().layout_no_wrap("lilypad".into(), FontId::new(13.0, egui::FontFamily::Name("ui-bold".into())), INK);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(29.0 + text.size().x, CAPTION_HEIGHT), Sense::hover());
+    if let Some(icon) = icon {
+        let icon_rect = Rect::from_center_size(rect.left_center() + egui::vec2(15.0, 0.0), Vec2::splat(18.0));
+        ui.painter().image(icon.id(), icon_rect, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+    }
+    ui.painter().galley(rect.left_center() + egui::vec2(26.0, -text.size().y * 0.5), text, INK);
+    rect
+}
+
+pub fn caption(ui: &mut Ui, bar: Rect, brand: Rect, menu_right: f32, filename: &str,
+               enabled: bool, native_hover: bool) -> (bool, Option<Rect>) {
+    use egui::ViewportCommand;
+    let maximized = ui.input(|input| input.viewport().maximized == Some(true));
+    let width = 33.0;
+    let controls_left = bar.right() - 3.0 * width;
+    let title_area = Rect::from_min_max(egui::pos2(menu_right + 8.0, bar.top()),
+        egui::pos2(controls_left - 8.0, bar.bottom()));
+    if let Some(galley) = caption_title(ui.painter(), filename, title_area.width())
+    {
+        let origin = caption_title_origin(bar, title_area, galley.size());
+        ui.painter().with_clip_rect(title_area).galley(canvas::snap_point(ui.ctx(), origin), galley, MUTED);
+    }
+    let mut close = false;
+    let mut maximize = None;
+    ui.add_enabled_ui(enabled, |ui| {
+        for (index, label) in ["Minimize", if maximized { "Restore" } else { "Maximize" }, "Close"].into_iter().enumerate() {
+            let rect = Rect::from_min_size(egui::pos2(controls_left + width * index as f32, bar.top()), egui::vec2(width, bar.height()));
+            let button = ui.interact(rect, ui.id().with(label), Sense::click()).on_hover_text(label);
+            let hovered = enabled && (button.hovered() || index == 1 && native_hover);
+            let color = if hovered && index == 2 { Color32::WHITE } else { INK };
+            if hovered {
+                let fill = if index == 2 { Color32::from_rgb(204, 42, 52) } else { HOVER };
+                ui.painter().rect_filled(rect, 0, fill);
+            }
+            let c = canvas::snap_point(ui.ctx(), rect.center());
+            let pen = Stroke::new(1.0, color);
+            let line = |a: (f32, f32), b: (f32, f32)| {
+                ui.painter().line_segment([c + egui::vec2(a.0, a.1), c + egui::vec2(b.0, b.1)], pen);
+            };
+            let square = |center, size| ui.painter().rect_stroke(Rect::from_center_size(center, Vec2::splat(size)),
+                0, pen, egui::StrokeKind::Inside);
+            match index {
+                0 => { line((-5.0, 2.0), (5.0, 2.0)); }
+                1 => {
+                    maximize = enabled.then_some(rect);
+                    square(c, 9.0);
+                    if maximized {
+                        line((-2.0, -6.0), (6.0, -6.0));
+                        line((6.0, -6.0), (6.0, 2.0));
+                    }
+                }
+                _ => {
+                    line((-4.0, -4.0), (4.0, 4.0));
+                    line((-4.0, 4.0), (4.0, -4.0));
+                }
+            }
+            if button.clicked() {
+                match index {
+                    0 => ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true)),
+                    1 => ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
+                    _ => close = true,
+                }
+            }
+        }
+        for (id, rect) in [("brand-drag", brand), ("caption-drag", Rect::from_min_max(
+            egui::pos2(menu_right, bar.top()), egui::pos2(controls_left, bar.bottom()))) ] {
+            if rect.width() <= 0.0 { continue; }
+            let drag = ui.interact(rect, ui.id().with(id), Sense::click_and_drag());
+            if drag.double_clicked() { ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!maximized)); }
+            else if drag.drag_started_by(egui::PointerButton::Primary) { ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag); }
+        }
+    });
+    (close, maximize)
+}
+
+fn caption_title(painter: &egui::Painter, name: &str, width: f32) -> Option<std::sync::Arc<egui::Galley>> {
+    let font = FontId::proportional(13.0);
+    let full = painter.layout_no_wrap(name.into(), font.clone(), MUTED);
+    if full.size().x <= width { return Some(full); }
+    // Hide the name before the remaining space reduces it to a few characters.
+    if width < 64.0 { return None; }
+    let mut job = egui::text::LayoutJob::simple(name.into(), font, MUTED, width);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    Some(painter.layout_job(job))
+}
+
+fn caption_title_origin(bar: Rect, area: Rect, size: Vec2) -> Pos2 {
+    let centered = bar.center() - size * 0.5;
+    egui::pos2(centered.x.clamp(area.left(), (area.right() - size.x).max(area.left())), centered.y)
+}
+
+#[test]
+fn caption_title_uses_space_to_the_right_of_the_window_center() {
+    let size = egui::vec2(84.0, 13.0);
+    let area = Rect::from_min_max(egui::pos2(265.0, 0.0), egui::pos2(450.0, CAPTION_HEIGHT));
+    let wide = Rect::from_min_size(Pos2::ZERO, egui::vec2(780.0, CAPTION_HEIGHT));
+    let narrow = Rect::from_min_size(Pos2::ZERO, egui::vec2(500.0, CAPTION_HEIGHT));
+    assert_eq!(caption_title_origin(wide, area, size) + size * 0.5, wide.center());
+    assert_eq!(caption_title_origin(narrow, area, size).x, area.left());
+}
+
+#[test]
+fn caption_hides_cramped_filenames_and_draws_a_one_pixel_outline() {
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput::default();
+    input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(1.25);
+    let mut output = ctx.run_ui(input, |ui| {
+        assert!(caption_title(ui.painter(), "example.md", 48.0).is_none());
+        assert!(!caption_title(ui.painter(), "example.md", 120.0).unwrap().elided);
+        assert!(caption_title(ui.painter(), "a very long document filename with another phrase.md", 120.0).unwrap().elided);
+        window_outline(ui.ctx());
+    });
+    assert!(output.shapes.iter().any(|entry| matches!(&entry.shape, egui::Shape::Rect(rect)
+        if rect.stroke.color == WINDOW_BORDER && (rect.stroke.width * 1.25 - 1.0).abs() < 0.001)));
+    output.textures_delta.clear();
 }
 
 pub fn popup<R>(ctx: &egui::Context, id: &str, at: Pos2, width: f32, content_height: f32, add: impl FnOnce(&mut Ui) -> R)
