@@ -1,6 +1,26 @@
 use std::path::{Path, PathBuf};
 use eframe::egui::{self, ViewportCommand, viewport::ResizeDirection};
 
+pub fn current_date() -> Option<String> {
+    #[cfg(windows)]
+    let (year, month, day, hour, minute) = {
+        use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
+        let mut time = SYSTEMTIME::default();
+        unsafe { GetLocalTime(&mut time); }
+        (time.wYear % 100, time.wMonth, time.wDay, time.wHour, time.wMinute)
+    };
+    #[cfg(unix)]
+    let (year, month, day, hour, minute) = {
+        let epoch = unsafe { libc::time(std::ptr::null_mut()) };
+        if epoch == -1 { return None; }
+        let mut time = std::mem::MaybeUninit::uninit();
+        if unsafe { libc::localtime_r(&epoch, time.as_mut_ptr()) }.is_null() { return None; }
+        let time = unsafe { time.assume_init() };
+        (time.tm_year.rem_euclid(100), time.tm_mon + 1, time.tm_mday, time.tm_hour, time.tm_min)
+    };
+    Some(format!("{day:02}.{month:02}.{year:02} {hour:02}:{minute:02}"))
+}
+
 #[derive(Default)]
 pub struct WindowChrome {
     #[cfg(windows)]

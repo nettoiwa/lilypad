@@ -59,7 +59,7 @@ fn main() -> eframe::Result {
 enum Action {
     New, Open, Save, SaveAs, Close,
     Undo, Redo, Cut, Copy, Paste, SelectAll, Find, FindNext,
-    Style(u8), Block(Block), Link, AddTable, AddImage, ResizeImage,
+    Style(u8), Block(Block), Link, AddTable, AddImage, ResizeImage, InsertCurrentDate,
     Font, Layout, ToggleTools, ToggleScrollbar, ToggleStructure, ToggleDecoration, Zoom(f32), About, Recent(usize), ClearRecent, DeleteImage,
 }
 
@@ -490,6 +490,15 @@ impl Editor {
                 let target = atoms.first().and_then(|atom| atom.link.as_ref()).map_or(String::new(), |link| link.target.clone());
                 self.show(Dialog::Link { label, target });
             }
+            Action::InsertCurrentDate => {
+                let date = platform::current_date().ok_or("Could not read the local date and time.")?;
+                let style = self.typing_style;
+                self.edit(|doc, selection| {
+                    let range = selection.range();
+                    let start = range.start;
+                    Selection::caret(start + doc.replace(range, &date, style))
+                });
+            }
             Action::AddTable => self.show(Dialog::Table { columns: "2".into(), rows: "2".into() }),
             Action::AddImage => {
                 if let Some(path) = platform::file_dialog(false, self.path.as_deref(), true)? {
@@ -719,7 +728,7 @@ impl Editor {
             let width = width.min((ctx.content_rect().right() - at.x - 6.0).max(28.0));
             let height = match menu {
                 Menu::File => 6.0 * 22.0 + 14.0, Menu::Edit => 8.0 * 22.0 + 14.0,
-                Menu::Format => 14.0 * 22.0 + 21.0, Menu::View => 8.0 * 22.0 + 7.0,
+                Menu::Format => 15.0 * 22.0 + 21.0, Menu::View => 8.0 * 22.0 + 7.0,
                 Menu::Help => 22.0,
             };
             let popup = chrome::popup(ctx, "main-menu", at, width, height, |ui| {
@@ -766,6 +775,7 @@ impl Editor {
                         });
                         menu_item(ui, "Table…", "", Action::AddTable, &mut action);
                         menu_item(ui, "Link…", "Ctrl+K", Action::Link, &mut action);
+                        menu_item(ui, "Insert Current Date", "", Action::InsertCurrentDate, &mut action);
                     }
                     Menu::View => {
                         menu_item(ui, "Document Layout…", "", Action::Layout, &mut action);
@@ -1832,6 +1842,24 @@ mod interface_tests {
     }
 
     #[test]
+    fn current_date_replaces_selection_and_can_be_undone() {
+        let ctx = Context::default();
+        let mut editor = Editor::default();
+        editor.doc = markdown::parse("Before xxx after");
+        editor.set_selection(Selection { anchor: 7, head: 10 });
+        editor.action(&ctx, Action::InsertCurrentDate).unwrap();
+        let text = editor.doc.text();
+        let date = text.strip_prefix("Before ").unwrap().strip_suffix(" after").unwrap();
+        assert_eq!(date.len(), 14);
+        for (byte, format) in date.bytes().zip(b"00.00.00 00:00") {
+            assert!(if *format == b'0' { byte.is_ascii_digit() } else { byte == *format });
+        }
+        assert_eq!(editor.selection.head, 21);
+        editor.action(&ctx, Action::Undo).unwrap();
+        assert_eq!(editor.doc.text(), "Before xxx after");
+    }
+
+    #[test]
     fn format_menu_fits_or_scrolls_to_the_last_command() {
         let ctx = Context::default();
         canvas::setup(&ctx);
@@ -1847,7 +1875,7 @@ mod interface_tests {
             Shape::Rect(shape) if shape.fill == canvas::SURFACE => Some(shape.rect),
             _ => None,
         }).unwrap();
-        assert_eq!(surface(&full).height(), 335.0);
+        assert_eq!(surface(&full).height(), 357.0);
         let compact = draw(270.0, Vec::new());
         assert!(surface(&compact).bottom() <= 270.0);
         let hovered = vec![egui::Event::PointerMoved(egui::pos2(150.0, 170.0)),
@@ -1856,7 +1884,7 @@ mod interface_tests {
         let _ = draw(270.0, hovered);
         let after = draw(270.0, Vec::new());
         assert!(after.shapes.iter().any(|clipped| matches!(&clipped.shape,
-            Shape::Text(text) if text.galley.job.text == "Link…" && text.pos.y < clipped.clip_rect.bottom())));
+            Shape::Text(text) if text.galley.job.text == "Insert Current Date" && text.pos.y < clipped.clip_rect.bottom())));
     }
 
     #[test]

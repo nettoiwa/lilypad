@@ -1150,6 +1150,7 @@ dependencies = [
  "eframe",
  "fontdb",
  "image",
+ "libc",
  "raw-window-handle",
  "serde",
  "serde_json",
